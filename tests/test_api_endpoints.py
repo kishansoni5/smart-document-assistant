@@ -111,7 +111,8 @@ def test_ask_request_with_history_and_document_id(client):
         page_content="Deployed on AWS EC2",
         metadata={"filename": "sample.pdf", "page": 1, "document_id": "test_doc_123"},
     )
-    with patch("backend.main.vector_service.retrieve_mmr", return_value=[mock_doc]), \
+    with patch("backend.main.registry_service.list_documents", return_value=[{"document_id": "test_doc_123", "filename": "sample.pdf"}]), \
+         patch("backend.main.vector_service.retrieve_mmr", return_value=[mock_doc]), \
          patch("backend.main.hybrid_search_service.search", return_value=[mock_doc]), \
          patch("backend.main.llm_service.generate_answer") as mock_generate:
         mock_generate.return_value = {
@@ -137,7 +138,8 @@ def test_ask_request_with_history_and_document_id(client):
 
 def test_unanswerable_answer_suppresses_citations(client):
     """When LLM cannot find info in documents, citations should be empty."""
-    with patch("backend.main.llm_service.generate_answer") as mock_generate:
+    with patch("backend.main.registry_service.list_documents", return_value=[{"document_id": "test_doc_123", "filename": "sample.pdf"}]), \
+         patch("backend.main.llm_service.generate_answer") as mock_generate:
         mock_generate.return_value = {
             "answer": "Based on the provided documents, I could not find information to answer your question.",
             "citations": [],
