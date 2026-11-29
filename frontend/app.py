@@ -113,8 +113,11 @@ def fetch_registered_documents() -> list[dict[str, Any]]:
         resp = requests.get(f"{BACKEND_URL}/documents", timeout=5)
         if resp.status_code == 200:
             return resp.json().get("documents", [])
+    except requests.exceptions.ConnectionError:
+        # Backend is still warming up or offline; avoid noisy raw tracebacks
+        return []
     except Exception as e:
-        st.error(f"Failed to fetch documents: {e}")
+        st.warning(f"Unable to retrieve document list: {e}")
     return []
 
 
@@ -234,9 +237,13 @@ with st.sidebar:
         st.success("🟢 Backend Connected", icon="✅")
         if not health_info.get("gemini_configured", False):
             st.warning("⚠️ GOOGLE_API_KEY is not configured in backend .env file!")
+        docs = fetch_registered_documents()
     else:
+        docs = []
         st.error(f"🔴 Backend Offline\nCannot reach `{BACKEND_URL}`", icon="⚠️")
-        st.caption("Start the backend with: `uvicorn backend.main:app --reload`")
+        st.caption("If the server just started, the local embedding model takes ~5-10s to warm up.")
+        if st.button("🔄 Check Connection", use_container_width=True):
+            st.rerun()
 
     # Model / Speed selector
     st.markdown("**⚡ Model & Response Speed**")
@@ -255,7 +262,6 @@ with st.sidebar:
 
     # Search Scope filter
     st.markdown("**🎯 Retrieval Scope**")
-    docs = fetch_registered_documents()
     scope_options = {"all": "🌐 All Documents (Global Search)"}
     if docs:
         for d in docs:
@@ -297,7 +303,6 @@ with st.sidebar:
 
     # 2. Document Registry & Management
     st.subheader("📑 Document Library")
-    docs = fetch_registered_documents()
 
     if not docs:
         st.info("No documents uploaded yet.")

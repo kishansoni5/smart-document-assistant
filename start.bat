@@ -32,8 +32,19 @@ echo.
 echo [1/2] Starting FastAPI Backend on http://127.0.0.1:8000 ...
 start "Smart Document Assistant - FastAPI Backend" cmd /k "cd /d "%~dp0" && .\.venv\Scripts\activate && uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload"
 
-echo [INFO] Waiting 3 seconds for backend to initialize...
-timeout /t 3 /nobreak >nul
+echo [INFO] Waiting for FastAPI backend to initialize and warm up model...
+set READY=0
+for /L %%i in (1,1,25) do (
+    if !READY! equ 0 (
+        .\.venv\Scripts\python.exe -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=1)" >nul 2>&1
+        if !errorlevel! equ 0 (
+            set READY=1
+            echo [SUCCESS] Backend is ready and responding on port 8000!
+        ) else (
+            timeout /t 1 /nobreak >nul
+        )
+    )
+)
 
 echo.
 echo [2/2] Starting Streamlit Frontend on http://localhost:8501 ...

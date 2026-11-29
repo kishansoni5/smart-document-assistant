@@ -34,8 +34,19 @@ New-Item -ItemType Directory -Force -Path (Join-Path $scriptDir "data\chroma_db"
 Write-Host "`n[1/2] Starting FastAPI Backend on http://127.0.0.1:8000 ..." -ForegroundColor Green
 Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$scriptDir'; .\.venv\Scripts\activate; uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload"
 
-Write-Host "[INFO] Waiting 3 seconds for backend initialization..." -ForegroundColor Gray
-Start-Sleep -Seconds 3
+Write-Host "[INFO] Waiting for FastAPI backend to initialize and warm up model..." -ForegroundColor Gray
+$ready = $false
+for ($i = 0; $i -lt 25; $i++) {
+    try {
+        $resp = Invoke-RestMethod -Uri "http://127.0.0.1:8000/health" -TimeoutSec 1 -ErrorAction SilentlyContinue
+        if ($resp -and $resp.status -eq "healthy") {
+            $ready = $true
+            Write-Host "[SUCCESS] Backend is ready and responding on port 8000!" -ForegroundColor Green
+            break
+        }
+    } catch {}
+    Start-Sleep -Seconds 1
+}
 
 Write-Host "`n[2/2] Starting Streamlit Frontend on http://localhost:8501 ..." -ForegroundColor Green
 Start-Process powershell -ArgumentList "-NoExit", "-Command", "Set-Location '$scriptDir'; .\.venv\Scripts\activate; streamlit run frontend/app.py"
