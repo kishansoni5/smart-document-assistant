@@ -163,3 +163,31 @@ def test_reciprocal_rank_fusion_empty_and_edge_cases():
     assert len(sparse_only) == 1
     assert sparse_only[0].metadata["bm25_rank"] == 1
     assert sparse_only[0].metadata["dense_rank"] is None
+
+
+def test_bm25_document_id_filtering():
+    """Verify BM25 search restricts results when document_id filter is passed."""
+    bm25 = BM25Service()
+    doc1 = Document(
+        page_content="Python architecture and design patterns",
+        metadata={"document_id": "doc_alpha", "page": 1, "chunk_index": 0},
+    )
+    doc2 = Document(
+        page_content="Python testing and CI/CD pipelines",
+        metadata={"document_id": "doc_beta", "page": 1, "chunk_index": 0},
+    )
+    bm25.initialize([doc1, doc2])
+
+    # Unfiltered search returns both
+    all_res = bm25.search("Python", k=5)
+    assert len(all_res) == 2
+
+    # Filtered to doc_alpha
+    alpha_res = bm25.search("Python", k=5, document_id="doc_alpha")
+    assert len(alpha_res) == 1
+    assert alpha_res[0].metadata["document_id"] == "doc_alpha"
+
+    # Filtered to doc_beta
+    beta_res = bm25.search("Python", k=5, document_id="doc_beta")
+    assert len(beta_res) == 1
+    assert beta_res[0].metadata["document_id"] == "doc_beta"

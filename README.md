@@ -446,7 +446,24 @@ RRF_K=60
 
 ## 16. Running the Application
 
-### Terminal 1: Run FastAPI Backend
+### Option A: One-Click Windows Startup (Recommended)
+
+Simply double-click or run the included Windows startup batch file:
+
+```cmd
+start.bat
+```
+
+Or via PowerShell:
+```powershell
+.\start.ps1
+```
+
+The script automatically verifies your virtual environment, prepares required directories, initializes `.env`, and launches both the **FastAPI Backend** (`http://127.0.0.1:8000`) and the **Streamlit Frontend** (`http://localhost:8501`) in dedicated windows.
+
+### Option B: Manual Two-Terminal Startup
+
+#### Terminal 1: Run FastAPI Backend
 ```powershell
 .\.venv\Scripts\activate
 uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
@@ -455,7 +472,7 @@ uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
 - Swagger Documentation: `http://127.0.0.1:8000/docs`
 - Health Endpoint: `http://127.0.0.1:8000/health`
 
-### Terminal 2: Run Streamlit Frontend
+#### Terminal 2: Run Streamlit Frontend
 ```powershell
 .\.venv\Scripts\activate
 streamlit run frontend/app.py
@@ -466,7 +483,7 @@ Streamlit opens automatically at `http://localhost:8501`.
 
 ## 17. Running the Test Suite
 
-Run all 26 unit and integration tests across the codebase:
+Run all 29 unit and integration tests across the codebase:
 
 ```powershell
 .\.venv\Scripts\activate
@@ -475,16 +492,16 @@ pytest -v
 
 Run specific test modules:
 ```powershell
-# Hybrid Search & RRF tests
+# Hybrid Search, BM25, and RRF tests
 pytest tests/test_hybrid_search.py -v
 
-# Retrieval Evaluation tests
+# Information Retrieval Evaluation metrics tests
 pytest tests/test_evaluation.py -v
 
-# Prompt Injection (Scenarios 1 to 5) tests
+# Prompt Injection (Scenarios 1 to 5) & Security tests
 pytest tests/test_prompt_injection.py -v
 
-# FastAPI API Endpoints tests
+# FastAPI REST & SSE Streaming API Endpoints tests
 pytest tests/test_api_endpoints.py -v
 ```
 
@@ -499,5 +516,39 @@ pytest tests/test_api_endpoints.py -v
 | `POST` | `/upload` | Upload multiple PDFs, validate signatures, chunk, embed, sync BM25, generate suggested questions |
 | `GET` | `/documents` | List registered documents and chunk/page counts |
 | `DELETE` | `/documents/{document_id}` | Remove document, vectors from ChromaDB, BM25 chunks, and disk files |
-| `POST` | `/ask` | Synchronous grounded QA with hybrid retrieval and security screening |
-| `POST` | `/ask/stream` | Real-time SSE streaming grounded QA with citations |
+| `POST` | `/ask` | Synchronous grounded QA with hybrid retrieval, history, document filtering, and security screening |
+| `POST` | `/ask/stream` | Real-time SSE streaming grounded QA with citations, history support, and false citation suppression |
+
+### Request Schema for `/ask` and `/ask/stream`
+
+```json
+{
+  "question": "What is the primary technical experience mentioned in the resume?",
+  "model": "gemini-3.5-flash-lite",
+  "document_id": "optional_specific_document_id_to_filter",
+  "history": [
+    {"role": "user", "content": "What is the candidate's name?"},
+    {"role": "assistant", "content": "The candidate's name is Kishan Soni."}
+  ]
+}
+```
+
+---
+
+## 19. Troubleshooting & Common Setup Issues
+
+### 1. PowerShell executable not found in PATH on Windows
+If Windows reports `powershell: executable file not found in %PATH%`, add `C:\Windows\System32\WindowsPowerShell\v1.0` to your User Environment Variables:
+```powershell
+[Environment]::SetEnvironmentVariable("Path", $env:Path + ";C:\Windows\System32\WindowsPowerShell\v1.0", [EnvironmentVariableTarget]::User)
+```
+
+### 2. Port Conflict (`Errno 10048` or Port 8000/8501 already in use)
+If another background process is occupying port 8000:
+```cmd
+netstat -ano | findstr :8000
+taskkill /PID <PID_NUMBER> /F
+```
+
+### 3. GitHub Push Protection & Secret Scanning
+If GitHub blocks pushes due to secrets detected in commits, ensure no credentials or active API keys are staged or in your commit history. Keep `.env` strictly in `.gitignore` and use placeholders in `.env.example`.

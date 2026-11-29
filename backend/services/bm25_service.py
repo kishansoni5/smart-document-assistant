@@ -131,10 +131,16 @@ class BM25Service:
                 )
             return removed_count
 
-    def search(self, query: str, k: int = HYBRID_BM25_K) -> list[Document]:
+    def search(
+        self,
+        query: str,
+        k: int = HYBRID_BM25_K,
+        document_id: Optional[str] = None,
+    ) -> list[Document]:
         """
         Perform BM25 keyword search for query and return top-K documents.
         Documents with zero keyword match (score <= 0.0) are filtered out.
+        Optionally filters results to a specific document_id.
         """
         if not query or not query.strip():
             return []
@@ -156,6 +162,8 @@ class BM25Service:
             for idx, score in enumerate(scores):
                 if score > 0.0:
                     doc = self._documents[idx]
+                    if document_id and doc.metadata.get("document_id") != document_id:
+                        continue
                     # Create a copy with bm25 score in metadata
                     doc_copy = Document(
                         page_content=doc.page_content,

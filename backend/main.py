@@ -96,6 +96,8 @@ class Citation(BaseModel):
 class AskRequest(BaseModel):
     question: str = Field(..., min_length=1, description="Natural language question to ask")
     model: Optional[str] = Field(None, description="Optional Gemini model override")
+    document_id: Optional[str] = Field(None, description="Optional document ID to restrict search to a specific document")
+    history: Optional[list[dict[str, str]]] = Field(None, description="Optional previous conversation history turns")
 
 
 class AskResponse(BaseModel):
@@ -198,6 +200,7 @@ async def upload_documents(
 
     for file in files:
         filename = file.filename or "unknown.pdf"
+        saved_file_path: Optional[Path] = None
         try:
             content = await file.read()
 
@@ -288,6 +291,8 @@ async def upload_documents(
         except Exception as e:
             logger.error(f"Failed to process file {filename}: {e}", exc_info=True)
             error_messages.append(f"{filename}: Processing error - {str(e)}")
+            if saved_file_path and saved_file_path.exists():
+                saved_file_path.unlink(missing_ok=True)
 
     summary_msg = f"Processed {len(uploaded_records)} file(s) successfully."
     if duplicate_filenames:
@@ -408,21 +413,39 @@ def ask_question(request: AskRequest) -> AskResponse:
             citations=[],
         )
 
+    # Contextual retrieval expansion for follow-up questions
+    search_query = query
+    if request.history:
+        prev_user_queries = [
+            turn["content"]
+            for turn in request.history
+            if turn.get("role") == "user" and turn.get("content")
+        ]
+        if prev_user_queries:
+            last_q = prev_user_queries[-1].strip()
+            import re
+            pronouns = {"he", "him", "his", "she", "her", "it", "its", "they", "them", "their", "this", "that", "these", "those"}
+            tokens = set(re.findall(r"\w+", query.lower()))
+            if len(tokens) <= 4 or bool(tokens & pronouns):
+                search_query = f"{last_q} {query}"
+
     # 3. Hybrid Retrieval (Dense Vector + Sparse BM25 via RRF)
     if USE_HYBRID_SEARCH and bm25_service.document_count > 0:
         retrieved_chunks = hybrid_search_service.search(
-            query=query,
+            query=search_query,
             k=RETRIEVAL_K,
             dense_k=HYBRID_DENSE_K,
             bm25_k=HYBRID_BM25_K,
             rrf_k=RRF_K,
+            document_id=request.document_id,
         )
     else:
         # Fallback to MMR vector search if BM25 is not populated or disabled
         retrieved_chunks = vector_service.retrieve_mmr(
-            query=query,
+            query=search_query,
             k=RETRIEVAL_K,
             fetch_k=RETRIEVAL_FETCH_K,
+            document_id=request.document_id,
         )
 
     if not retrieved_chunks:
@@ -434,7 +457,10 @@ def ask_question(request: AskRequest) -> AskResponse:
 
     # 4. Grounded LLM Answer Generation
     result = llm_service.generate_answer(
-        question=query, context_docs=retrieved_chunks, model_name=request.model
+        question=query,
+        context_docs=retrieved_chunks,
+        model_name=request.model,
+        history=request.history,
     )
     citations_data = [
         Citation(filename=c["filename"], pages=c["pages"])
@@ -499,20 +525,38 @@ async def ask_question_stream(request: AskRequest) -> StreamingResponse:
             yield f"data: {done_payload}\n\n"
             return
 
+        # Contextual retrieval expansion for follow-up questions
+        search_query = query
+        if request.history:
+            prev_user_queries = [
+                turn["content"]
+                for turn in request.history
+                if turn.get("role") == "user" and turn.get("content")
+            ]
+            if prev_user_queries:
+                last_q = prev_user_queries[-1].strip()
+                import re
+                pronouns = {"he", "him", "his", "she", "her", "it", "its", "they", "them", "their", "this", "that", "these", "those"}
+                tokens = set(re.findall(r"\w+", query.lower()))
+                if len(tokens) <= 4 or bool(tokens & pronouns):
+                    search_query = f"{last_q} {query}"
+
         # Hybrid retrieval (Dense Vector + Sparse BM25 via RRF)
         if USE_HYBRID_SEARCH and bm25_service.document_count > 0:
             retrieved_chunks = hybrid_search_service.search(
-                query=query,
+                query=search_query,
                 k=RETRIEVAL_K,
                 dense_k=HYBRID_DENSE_K,
                 bm25_k=HYBRID_BM25_K,
                 rrf_k=RRF_K,
+                document_id=request.document_id,
             )
         else:
             retrieved_chunks = vector_service.retrieve_mmr(
-                query=query,
+                query=search_query,
                 k=RETRIEVAL_K,
                 fetch_k=RETRIEVAL_FETCH_K,
+                document_id=request.document_id,
             )
 
         if not retrieved_chunks:
@@ -527,18 +571,28 @@ async def ask_question_stream(request: AskRequest) -> StreamingResponse:
 
         # Extract citations
         citations = llm_service.extract_citations(retrieved_chunks)
+        streamed_tokens: list[str] = []
 
         # Stream tokens from Gemini
         try:
             async for token in llm_service.stream_answer(
-                question=query, context_docs=retrieved_chunks, model_name=request.model
+                question=query,
+                context_docs=retrieved_chunks,
+                model_name=request.model,
+                history=request.history,
             ):
+                streamed_tokens.append(token)
                 event_data = json.dumps({"type": "token", "content": token})
                 yield f"data: {event_data}\n\n"
         except Exception as e:
             logger.error(f"Error during streaming event generation: {e}")
             err_data = json.dumps({"type": "token", "content": f"\n\n[Streaming Error: {str(e)}]"})
             yield f"data: {err_data}\n\n"
+
+        # Suppress false source citations if the answer states information was not found
+        full_streamed_answer = "".join(streamed_tokens)
+        if llm_service.is_unanswerable_or_refusal(full_streamed_answer):
+            citations = []
 
         # Final citations and completion event
         completion_data = json.dumps({

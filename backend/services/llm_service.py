@@ -6,7 +6,7 @@ import re
 from typing import Any, AsyncIterator, Iterator, Optional
 
 from langchain_core.documents import Document
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 
 from backend.services.config import GEMINI_MODEL_NAME, GOOGLE_API_KEY
@@ -55,21 +55,18 @@ class LLMService:
         self._llm_cache: dict[str, ChatGoogleGenerativeAI] = {}
 
     def get_llm(self, model_name: Optional[str] = None) -> ChatGoogleGenerativeAI:
-        """Return or create a ChatGoogleGenerativeAI instance for the requested model."""
+        """Return a ChatGoogleGenerativeAI instance for the requested model bound to the active event loop."""
         if not self.api_key:
             raise ValueError(
                 "GOOGLE_API_KEY is not configured. Please set GOOGLE_API_KEY in your .env file."
             )
         selected_model = model_name or GEMINI_MODEL_NAME
-        if selected_model not in self._llm_cache:
-            logger.info(f"Initializing ChatGoogleGenerativeAI with model: {selected_model}")
-            self._llm_cache[selected_model] = ChatGoogleGenerativeAI(
-                model=selected_model,
-                google_api_key=self.api_key,
-                temperature=0.2,
-                streaming=True,
-            )
-        return self._llm_cache[selected_model]
+        return ChatGoogleGenerativeAI(
+            model=selected_model,
+            google_api_key=self.api_key,
+            temperature=0.2,
+            streaming=True,
+        )
 
     @property
     def llm(self) -> ChatGoogleGenerativeAI:
@@ -131,11 +128,77 @@ class LLMService:
         result.sort(key=lambda x: x["filename"])
         return result
 
+    @staticmethod
+    def is_unanswerable_or_refusal(answer: str) -> bool:
+        """
+        Determine if the answer indicates that the requested information could not be found
+        in the provided documents, or was refused for security reasons.
+        Prevents misleading source citations when no factual content was retrieved.
+        """
+        if not answer:
+            return True
+        clean = answer.strip().lower()
+        if "cannot process this request" in clean:
+            return True
+        negative_markers = [
+            "could not find information",
+            "cannot find information",
+            "no information is provided",
+            "no information found",
+            "not mentioned in the provided",
+            "not found in the provided",
+            "does not mention",
+            "do not contain information",
+            "based on the provided documents, i could not find",
+        ]
+        has_negative = any(m in clean for m in negative_markers)
+        if has_negative:
+            # If the response is primarily negative without asserting positive document facts
+            positive_markers = [
+                "however, the document does mention",
+                "the document also states",
+                "the provided documents do mention",
+            ]
+            if not any(pm in clean for pm in positive_markers):
+                return True
+        return False
+
+    @staticmethod
+    def build_chat_messages(
+        question: str,
+        formatted_context: str,
+        history: Optional[list[dict[str, str]]] = None,
+    ) -> list[Any]:
+        """Build conversation messages including prior history and grounded system directives."""
+        messages: list[Any] = [SystemMessage(content=GROUNDED_SYSTEM_PROMPT)]
+
+        # Append prior conversation turns if provided (limit to recent 6 turns)
+        if history:
+            for turn in history[-6:]:
+                role = turn.get("role")
+                content = (turn.get("content") or "").strip()
+                if not content:
+                    continue
+                if role == "user":
+                    messages.append(HumanMessage(content=content))
+                elif role == "assistant":
+                    messages.append(AIMessage(content=content))
+
+        human_prompt = f"""Retrieved document reference context:
+{formatted_context}
+
+User Question: {question}
+
+Provide a comprehensive, accurate answer grounded solely in the factual information within <untrusted_document_context> above:"""
+        messages.append(HumanMessage(content=human_prompt))
+        return messages
+
     def generate_answer(
         self,
         question: str,
         context_docs: list[Document],
         model_name: Optional[str] = None,
+        history: Optional[list[dict[str, str]]] = None,
     ) -> dict[str, Any]:
         """
         Generate a non-streaming grounded answer from Gemini along with citations.
@@ -160,23 +223,21 @@ class LLMService:
 
         formatted_context = self.format_context(context_docs)
         citations = self.extract_citations(context_docs)
-
-        human_prompt = f"""Retrieved document reference context:
-{formatted_context}
-
-User Question: {question}
-
-Provide a comprehensive, accurate answer grounded solely in the factual information within <untrusted_document_context> above:"""
-
-        messages = [
-            SystemMessage(content=GROUNDED_SYSTEM_PROMPT),
-            HumanMessage(content=human_prompt),
-        ]
+        messages = self.build_chat_messages(
+            question=question,
+            formatted_context=formatted_context,
+            history=history,
+        )
 
         try:
             llm_inst = self.get_llm(model_name)
             response = llm_inst.invoke(messages)
             answer_text = response.content if isinstance(response.content, str) else str(response.content)
+
+            # Suppress false citations if information could not be found
+            if self.is_unanswerable_or_refusal(answer_text):
+                citations = []
+
             return {
                 "answer": answer_text,
                 "citations": citations,
@@ -190,6 +251,7 @@ Provide a comprehensive, accurate answer grounded solely in the factual informat
         question: str,
         context_docs: list[Document],
         model_name: Optional[str] = None,
+        history: Optional[list[dict[str, str]]] = None,
     ) -> AsyncIterator[str]:
         """
         Stream answer tokens asynchronously from Gemini.
@@ -209,17 +271,11 @@ Provide a comprehensive, accurate answer grounded solely in the factual informat
             return
 
         formatted_context = self.format_context(context_docs)
-        human_prompt = f"""Retrieved document reference context:
-{formatted_context}
-
-User Question: {question}
-
-Provide a comprehensive, accurate answer grounded solely in the factual information within <untrusted_document_context> above:"""
-
-        messages = [
-            SystemMessage(content=GROUNDED_SYSTEM_PROMPT),
-            HumanMessage(content=human_prompt),
-        ]
+        messages = self.build_chat_messages(
+            question=question,
+            formatted_context=formatted_context,
+            history=history,
+        )
 
         try:
             llm_inst = self.get_llm(model_name)

@@ -49,18 +49,28 @@ class HybridSearchService:
         self.vector_service = vector_svc or vector_service
         self.bm25_service = bm25_svc or bm25_service
 
-    def retrieve_dense(self, query: str, k: int = HYBRID_DENSE_K) -> list[Document]:
+    def retrieve_dense(
+        self,
+        query: str,
+        k: int = HYBRID_DENSE_K,
+        document_id: Optional[str] = None,
+    ) -> list[Document]:
         """Retrieve candidate chunks from the dense ChromaDB vector store."""
         try:
-            return self.vector_service.similarity_search(query=query, k=k)
+            return self.vector_service.similarity_search(query=query, k=k, document_id=document_id)
         except Exception as e:
             logger.error(f"Error during dense retrieval: {e}")
             return []
 
-    def retrieve_sparse(self, query: str, k: int = HYBRID_BM25_K) -> list[Document]:
+    def retrieve_sparse(
+        self,
+        query: str,
+        k: int = HYBRID_BM25_K,
+        document_id: Optional[str] = None,
+    ) -> list[Document]:
         """Retrieve candidate chunks from the sparse BM25 index."""
         try:
-            return self.bm25_service.search(query=query, k=k)
+            return self.bm25_service.search(query=query, k=k, document_id=document_id)
         except Exception as e:
             logger.error(f"Error during BM25 sparse retrieval: {e}")
             return []
@@ -153,12 +163,14 @@ class HybridSearchService:
         dense_k: int = HYBRID_DENSE_K,
         bm25_k: int = HYBRID_BM25_K,
         rrf_k: int = RRF_K,
+        document_id: Optional[str] = None,
     ) -> list[Document]:
         """
         Execute full Hybrid Search pipeline:
         1. Query dense ChromaDB embeddings.
         2. Query sparse BM25 Okapi keyword index.
         3. Fuse rankings via Reciprocal Rank Fusion.
+        Optionally filters candidate chunks to a specific document_id.
         """
         clean_query = query.strip()
         if not clean_query:
@@ -167,10 +179,10 @@ class HybridSearchService:
         # If hybrid search is globally disabled via config, fallback to dense search
         if not USE_HYBRID_SEARCH:
             logger.info("Hybrid search disabled via USE_HYBRID_SEARCH; using dense retrieval only.")
-            return self.retrieve_dense(clean_query, k=k)
+            return self.retrieve_dense(clean_query, k=k, document_id=document_id)
 
-        dense_candidates = self.retrieve_dense(clean_query, k=dense_k)
-        sparse_candidates = self.retrieve_sparse(clean_query, k=bm25_k)
+        dense_candidates = self.retrieve_dense(clean_query, k=dense_k, document_id=document_id)
+        sparse_candidates = self.retrieve_sparse(clean_query, k=bm25_k, document_id=document_id)
 
         return self.reciprocal_rank_fusion(
             dense_results=dense_candidates,

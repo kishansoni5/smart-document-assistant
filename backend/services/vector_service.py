@@ -105,10 +105,12 @@ class VectorService:
         self,
         query: str,
         k: int = RETRIEVAL_K,
+        document_id: Optional[str] = None,
     ) -> list[Document]:
         """
         Retrieve relevant document chunks using standard dense similarity search.
         Serves as the dense candidate generator for hybrid search and evaluation.
+        Optionally filters results to a specific document_id.
         """
         if not query or not query.strip():
             return []
@@ -127,9 +129,13 @@ class VectorService:
                 return []
 
             logger.info(
-                f"Performing dense similarity search: query='{query[:50]}...', k={effective_k}"
+                f"Performing dense similarity search: query='{query[:50]}...', k={effective_k}, doc_filter={document_id}"
             )
-            retrieved_docs = self.vector_store.similarity_search(query=query, k=effective_k)
+            search_kwargs = {"query": query, "k": effective_k}
+            if document_id:
+                search_kwargs["filter"] = {"document_id": document_id}
+
+            retrieved_docs = self.vector_store.similarity_search(**search_kwargs)
 
         logger.info(f"Retrieved {len(retrieved_docs)} chunks from dense similarity search")
         return retrieved_docs
@@ -160,10 +166,12 @@ class VectorService:
         k: int = RETRIEVAL_K,
         fetch_k: int = RETRIEVAL_FETCH_K,
         lambda_mult: float = RETRIEVAL_LAMBDA_MULT,
+        document_id: Optional[str] = None,
     ) -> list[Document]:
         """
         Retrieve relevant document chunks using Maximum Marginal Relevance (MMR).
         Balances relevance with diversity among retrieved chunks.
+        Optionally filters results to a specific document_id.
         """
         if not query or not query.strip():
             return []
@@ -183,14 +191,18 @@ class VectorService:
             effective_k = min(k, effective_fetch_k)
 
             logger.info(
-                f"Performing MMR retrieval: query='{query[:50]}...', k={effective_k}, fetch_k={effective_fetch_k}"
+                f"Performing MMR retrieval: query='{query[:50]}...', k={effective_k}, fetch_k={effective_fetch_k}, doc_filter={document_id}"
             )
-            retrieved_docs = self.vector_store.max_marginal_relevance_search(
-                query=query,
-                k=effective_k,
-                fetch_k=effective_fetch_k,
-                lambda_mult=lambda_mult,
-            )
+            mmr_kwargs = {
+                "query": query,
+                "k": effective_k,
+                "fetch_k": effective_fetch_k,
+                "lambda_mult": lambda_mult,
+            }
+            if document_id:
+                mmr_kwargs["filter"] = {"document_id": document_id}
+
+            retrieved_docs = self.vector_store.max_marginal_relevance_search(**mmr_kwargs)
 
         logger.info(f"Retrieved {len(retrieved_docs)} chunks from MMR search")
         return retrieved_docs

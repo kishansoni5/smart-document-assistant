@@ -158,7 +158,12 @@ def delete_document_api(document_id: str) -> bool:
     return False
 
 
-def stream_sse_chat(prompt: str, model: Optional[str] = None) -> Generator[str, None, None]:
+def stream_sse_chat(
+    prompt: str,
+    model: Optional[str] = None,
+    document_id: Optional[str] = None,
+    history: Optional[list[dict[str, Any]]] = None,
+) -> Generator[str, None, None]:
     """
     Stream answer tokens from the FastAPI SSE endpoint.
     Extracts trailing citations upon completion.
@@ -167,6 +172,15 @@ def stream_sse_chat(prompt: str, model: Optional[str] = None) -> Generator[str, 
     payload: dict[str, Any] = {"question": prompt}
     if model:
         payload["model"] = model
+    if document_id:
+        payload["document_id"] = document_id
+    if history:
+        # Pass sanitized turns (role, content) for multi-turn context
+        payload["history"] = [
+            {"role": m["role"], "content": m["content"]}
+            for m in history
+            if m.get("role") in ("user", "assistant") and m.get("content")
+        ]
     try:
         with requests.post(
             f"{BACKEND_URL}/ask/stream",
@@ -228,12 +242,33 @@ with st.sidebar:
     st.markdown("**⚡ Model & Response Speed**")
     selected_model = st.selectbox(
         "Active LLM",
-        options=["gemini-3.5-flash-lite", "gemini-3.5-flash"],
-        format_func=lambda m: "⚡ gemini-3.5-flash-lite (Ultra Fast ~1s)" if "lite" in m else "🧠 gemini-3.5-flash (Balanced ~5s)",
+        options=["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash"],
+        format_func=lambda m: (
+            "⚡ gemini-3.5-flash-lite (Ultra Fast ~1s)"
+            if "lite" in m
+            else ("🧠 gemini-3.5-flash (Balanced ~5s)" if "3.5" in m else "🔬 gemini-2.5-flash (Deep Reasoning)")
+        ),
         index=0,
         label_visibility="collapsed",
-        help="gemini-3.5-flash-lite delivers ~1s streaming responses. gemini-3.5-flash provides deeper reasoning.",
+        help="gemini-3.5-flash-lite delivers ~1s responses. gemini-3.5-flash provides balanced reasoning.",
     )
+
+    # Search Scope filter
+    st.markdown("**🎯 Retrieval Scope**")
+    docs = fetch_registered_documents()
+    scope_options = {"all": "🌐 All Documents (Global Search)"}
+    if docs:
+        for d in docs:
+            scope_options[d["document_id"]] = f"📄 {d['filename']}"
+    selected_scope = st.selectbox(
+        "Search Scope",
+        options=list(scope_options.keys()),
+        format_func=lambda k: scope_options[k],
+        index=0,
+        label_visibility="collapsed",
+        help="Search across all uploaded documents or restrict retrieval to a single PDF.",
+    )
+    selected_doc_id = None if selected_scope == "all" else selected_scope
 
     st.divider()
 
@@ -375,7 +410,13 @@ if user_prompt:
 
     # 2. Stream assistant answer
     with st.chat_message("assistant"):
-        response_generator = stream_sse_chat(user_prompt)
+        prior_history = st.session_state.messages[:-1] if len(st.session_state.messages) > 1 else []
+        response_generator = stream_sse_chat(
+            user_prompt,
+            model=selected_model,
+            document_id=selected_doc_id,
+            history=prior_history,
+        )
         full_answer = st.write_stream(response_generator)
         captured_citations = st.session_state.last_streamed_citations
 
